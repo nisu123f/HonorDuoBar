@@ -1085,17 +1085,9 @@ object TrioFeature {
             }
         }
         view.tag = TAG_VIEW
-        // 三合一图标快捷手势：按「状态栏快捷手势」开关注入双击或长按（0=关闭不挂任何监听）
-        when (FeatureCatalog.resolveStatusbarGesture(
-            RemoteConfig.int(FeatureCatalog.KEY_SYSTEMUI_STATUSBAR_GESTURE, FeatureCatalog.defaultStatusbarGesture()),
-        )) {
-            1 -> view.onDoubleTap = { NetSpeedShadeFeature.toggleForceShow() }
-            2 -> {
-                view.onLongPress = { NetSpeedShadeFeature.toggleForceShow() }
-                view.bindLongPress()
-            }
-            else -> Unit
-        }
+        // 状态栏快捷手势：登记给观察者（只在状态栏视图的 onTouchEvent 里只读观察，
+        // 不给三合一 View 挂任何触摸/点击监听，避免与下拉手势抢事件）。
+        StatusBarGestureFeature.registerTrio(view)
         // WRAP_CONTENT：宽度按设置尺寸占位（左右邻居才会让出位置），高度跟随宿主行高
         // （不把状态栏行顶高）；字号大于行高时字形按设置尺寸画到行外，靠 unclipForTrio 放开裁剪。
         val lp: ViewGroup.LayoutParams = if (systemIcons is LinearLayout) {

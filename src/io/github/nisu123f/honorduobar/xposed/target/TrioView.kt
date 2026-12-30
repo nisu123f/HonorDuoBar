@@ -15,8 +15,6 @@ import android.os.Looper
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.util.Log
-import android.view.GestureDetector
-import android.view.MotionEvent
 import android.view.View
 import io.github.nisu123f.honorduobar.xposed.core.MountEngine
 import io.github.nisu123f.honorduobar.xposed.core.XLog
@@ -57,29 +55,6 @@ internal class TrioView(
 
     /** 反色采样回调：注入后由 TrioFeature 赋值，返回 ARGB 或 0（取不到）。 */
     var tintProvider: (() -> Int)? = null
-
-    /**
-     * 双击回调（三合一图标双击）：由 TrioFeature 在「网速仅下拉显示」开启时注入，
-     * 用于切换状态栏常驻显示网速。为 null 时本 View 不消费任何触摸事件（行为与原版一致）。
-     */
-    var onDoubleTap: (() -> Unit)? = null
-
-    /**
-     * 长按回调（三合一图标长按）：与双击二选一，由 TrioFeature 按「状态栏快捷手势」开关注入。
-     * 为 null 时不挂长按监听（行为与原版一致）。
-     */
-    var onLongPress: (() -> Unit)? = null
-
-    /** 双击手势检测（单手点击：单击不响应，双击才触发 onDoubleTap）。 */
-    private val doubleTapDetector: GestureDetector by lazy {
-        GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean = true
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                onDoubleTap?.invoke()
-                return true
-            }
-        })
-    }
 
     /** 字形实际绘制宽度（px）：可能大于 View 宽度，宿主据此判断要放开到哪一层裁剪。 */
     val glyphWidthPx: Int get() = desiredWidthPx
@@ -345,27 +320,6 @@ internal class TrioView(
      * 超出行的部分靠 TrioFeature.unclipForTrio() 放开父链裁剪来显示。
      * 这样「设置 24dp」就一定是 24dp，同时不会因为 View 比行高把状态栏排版顶乱。
      */
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val cb = onDoubleTap
-        if (cb == null) return super.onTouchEvent(event)
-        if (doubleTapDetector.onTouchEvent(event)) return true
-        return super.onTouchEvent(event)
-    }
-
-    /** 长按监听只挂一次：注入后置 isLongClickable，避免每次注入重复绑定。 */
-    fun bindLongPress() {
-        if (!isLongClickable) isLongClickable = true
-        setOnLongClickListener {
-            onLongPress?.invoke()
-            onLongPress != null
-        }
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
-    }
-
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val availH = View.MeasureSpec.getSize(heightMeasureSpec)
         if (availH > 0 && availH < desiredHeightPx) {

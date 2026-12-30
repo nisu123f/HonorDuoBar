@@ -21,5 +21,6 @@ object SystemUiHook : TargetHook {
         NotifBellFeature.install(module, param)
         CcVolumeLongPressFeature.install(module, param)
         NetSpeedShadeFeature.install(module, param)
+        StatusBarGestureFeature.install(module, param)
     }
 }
