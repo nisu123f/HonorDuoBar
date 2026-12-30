@@ -29,7 +29,7 @@ object FeatureCatalog {
 
     /** 下拉面板（通知/控制中心）展开时切回原生信号/电池图标，面板收起后恢复三合一。 */
     const val KEY_SYSTEMUI_PANEL_NATIVE_ICONS = "systemui.panel_native_icons"
-    /** 三合一图标尺寸（dp，18–26）。 */
+    /** 三合一图标尺寸（dp，13–26）。 */
     const val KEY_SYSTEMUI_TRIO_SIZE = "systemui.trio_size"
 
     /** 三合一字形样式（int）：0=圆环，1=胶囊。 */
@@ -220,7 +220,7 @@ object FeatureCatalog {
 
     fun defaultOf(key: String): Boolean = defaults[key] ?: false
 
-    /** 三合一尺寸默认值（dp，可直接在 18–26 之间调节）。 */
+    /** 三合一尺寸默认值（dp，可直接在 13–26 之间调节）。 */
     fun defaultTrioSize(): Int = 20
 
     /** 三合一字形样式默认值：圆环（保持旧版外观）。 */
@@ -249,7 +249,7 @@ object FeatureCatalog {
 
     /** 尺寸值归一：0/1/2 是旧的三档索引，新值直接就是 dp。 */
     fun resolveTrioSize(raw: Int): Int = when (raw) {
-        in 18..26 -> raw
+        in 13..26 -> raw
         0 -> 18
         1 -> 22
         2 -> 26

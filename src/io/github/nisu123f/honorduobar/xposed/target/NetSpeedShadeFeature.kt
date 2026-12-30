@@ -24,6 +24,9 @@ import java.lang.reflect.Method
  *   开启 `mRunnable` 3 秒轮询（每 tick 经 `INetworkStatsService` binder 查流量统计）；
  * - `stop$1()`：停轮询 + `notifyUpdateVisibility(false)`（全部置 GONE）+ 复位基线。
  *
+ * 三合一双击补充：双击状态栏三合一图标可切换「状态栏常驻显示网速」
+ * （需本功能开启；逻辑见 toggleForceShow，开启期间 forceShowSpeed 让面板收起也不暂停）。
+ *
  * 本功能语义：仅面板展开时允许原生启停逻辑运行；其余场景（状态栏收起、锁屏）一律
  * 「暂停」——停轮询 + 隐藏，但**不复位基线**（自定义暂停替代原生 `stop$1()`，
  * 保留 mIsFirst=false 与 mLastValue/mLastRefreshTime）。这样展开时 `start$1$1()`
@@ -67,6 +70,12 @@ object NetSpeedShadeFeature {
 
     /** 面板展开全局状态（fraction > 0，heads-up 剔除；仅主线程读写）。 */
     @Volatile private var panelExpanded = false
+
+    /**
+     * 三合一双击强制常驻显示（仅「网速仅下拉显示」开启时有意义；仅主线程读写）。
+     * 打开后：即便面板未展开也走原生启停链路（显示 + 3s 轮询），面板收起也不再暂停。
+     */
+    @Volatile private var forceShowSpeed = false
 
     /** 宿主 ClassLoader（反射解析网速管理器用，install 时留存）。 */
     @Volatile private var hostLoader: ClassLoader? = null
@@ -137,11 +146,37 @@ object NetSpeedShadeFeature {
      * 未展开（收起/锁屏）→ 自定义暂停（停 3s 轮询 + 全部 GONE，但保留基线），跳过原生启动。
      */
     private fun interceptCheck(chain: XposedInterface.Chain) {
-        if (panelExpanded) {
+        if (panelExpanded || forceShowSpeed) {
             chain.proceed()
             return
         }
         if (!pauseManager()) chain.proceed()
+    }
+
+    /**
+     * 三合一图标双击入口：切换「状态栏常驻显示网速」。
+     * 仅当「网速仅下拉显示」开启时有效（该功能未开启时原生本就不会被本模块暂停）。
+     */
+    fun toggleForceShow() {
+        if (!RemoteConfig.isEnabled(FeatureCatalog.KEY_SYSTEMUI_NETSPEED_SHADE_ONLY)) {
+            XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX 三合一双击：未开启「网速仅下拉显示」，忽略")
+            return
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { toggleForceShow() }
+            return
+        }
+        forceShowSpeed = !forceShowSpeed
+        XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX 三合一双击：网速常驻显示=$forceShowSpeed")
+        if (forceShowSpeed) {
+            // 走原生 checkShowAndUpdate：此时强制放行，原生判定满足即置 VISIBLE + 开始 3s 轮询
+            invokeManager(managerCheck())
+            mainHandler.removeCallbacks(warmupTickTask)
+            mainHandler.postDelayed(warmupTickTask, WARMUP_TICK_MS)
+        } else {
+            mainHandler.removeCallbacks(warmupTickTask)
+            if (panelExpanded) invokeManager(managerCheck()) else pauseManager()
+        }
     }
 
     /** 展开状态跟踪：proceed 后读 mExpandedFraction；翻转时同步启停网速；展开期间轮询兜收起。 */
@@ -181,7 +216,12 @@ object NetSpeedShadeFeature {
     /** 收起处理：停轮询 + 隐藏但保留基线（锁屏同样处理——锁屏状态栏默认也不显示）。 */
     private fun onPanelCollapsed() {
         mainHandler.removeCallbacks(warmupTickTask)
-        pauseManager()
+        if (forceShowSpeed) {
+            // 用户用三合一双击强制常驻显示网速：面板收起也不暂停，重新让原生判定保住显示
+            invokeManager(managerCheck())
+        } else {
+            pauseManager()
+        }
     }
 
     /**
@@ -219,7 +259,7 @@ object NetSpeedShadeFeature {
      * 以真实时间差（j≈1s）算出速度并自行重排 +3s 链；收起/原生未启动时不补拍。
      */
     private val warmupTickTask = Runnable {
-        if (panelExpanded) {
+        if (panelExpanded || forceShowSpeed) {
             runCatching {
                 val cls = managerClass() ?: return@runCatching
                 val mgr = managerInstance(cls) ?: return@runCatching

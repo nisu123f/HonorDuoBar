@@ -4,8 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.net.Uri
@@ -42,6 +45,14 @@ import org.json.JSONObject
  * 刷新策略：与系统锁屏天气插件一致——监听天气 App 的数据变化广播（WEATHER_CHANGE 等）
  * 即时失效缓存并后台重查；另保留 30 分钟兜底缓存 + 息屏不查询。
  * 刷新由流量回调与日期分钟滴答双驱动，过期时后台线程异步拉取，当次仍用旧缓存，钩子线程零阻塞。
+ *
+ * 优化（相对首版）：
+ * - 注入时预热：proceed 前先发起一次后台查询，SystemUI 启动即备战缓存的天气数据。
+ * - 预热重试：install 早期 `ActivityThread.currentApplication()` 常为 null（进程未起来），
+ *   此时把查询排到主线程每 2s 重试（最多 15 次），Context 一到立即拉取。
+ * - 亮屏刷新：注册 SCREEN_ON / USER_PRESENT，息屏期间错过的天气变化在亮屏瞬间补查。
+ * - NoMeal 提示资源 ID 动态解析：按资源名 `traffic_tip_setmeal` / `traffic_tip_setmeal_subuser`
+ *   查表（资源 ID 随 ROM 版本漂移），失败才回退基线常量。
  */
 object ShadeWeatherFeature {
 
@@ -71,8 +82,12 @@ object ShadeWeatherFeature {
         "com.android.systemui.statusbar.notification.panelheader.viewmodel.TrafficState"
     private const val CLS_NO_MEAL = "$CLS_TRAFFIC_STATE\$NoMeal"
     private const val HIDDEN_CLASS_SUFFIX = "TrafficState\$Hidden"
-    /** NoMeal 提示的资源 ID（流量行「本月流量已用尽」文案，仅该行使用）。 */
-    private const val NO_MEAL_PROMPT = 2131956187
+
+    /** NoMeal 提示的资源名（跨版本比资源 ID 稳定，优先按名解析）。 */
+    private val NO_MEAL_PROMPT_NAMES = listOf("traffic_tip_setmeal", "traffic_tip_setmeal_subuser")
+
+    /** NoMeal 提示的资源 ID 兜底（17.0.0.1 实测：流量行「本月流量已用尽」文案，仅该行使用）。 */
+    private const val NO_MEAL_PROMPT_BASELINE = 2131956187
     private const val JUDGE_PREFIX = "SystemUiHook·Weather"
 
     /** 天气行点击行为：0=无响应（直接吞掉点击），1=跳转天气，2=保持原生（流量统计）。 */
@@ -98,6 +113,10 @@ object ShadeWeatherFeature {
     private const val ACTION_CITYINFO_DELETE = "com.hihonor.android.action.CITYINFO_DELETE"
     private const val ACTION_WIDGET_CHANGE = "com.hihonor.android.action.WIDGET_CHANGE"
     private const val EXTRA_STATUS = "status"
+
+    /** 亮屏补查：息屏期间不查询，亮屏瞬间把缓存标脏重查一次。 */
+    private const val ACTION_SCREEN_ON = "android.intent.action.SCREEN_ON"
+    private const val ACTION_USER_PRESENT = "android.intent.action.USER_PRESENT"
 
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "HonorDuo-Weather").apply { isDaemon = true }
@@ -144,6 +163,10 @@ object ShadeWeatherFeature {
     @Volatile
     private var querying = false
 
+    /** 预热重试计数（install 早期取不到 Context 时用，主线程读写）。 */
+    @Volatile
+    private var prewarmRetries = 0
+
     /** 是否已注册天气变化广播（与锁屏插件同款 action）。 */
     @Volatile
     private var receiverRegistered = false
@@ -151,6 +174,14 @@ object ShadeWeatherFeature {
     /** 当前流量行处于「仅天气」替身模式（流量显示关闭），供 stringResource 替换提示文案。 */
     @Volatile
     private var weatherOnlyRow = false
+
+    /** NoMeal 提示文案资源 ID（动态解析，0=尚未解析成功）。 */
+    @Volatile
+    private var noMealPromptId = 0
+
+    /** NoMeal 资源 ID 是否已解析完成（一次成功即固定）。 */
+    @Volatile
+    private var noMealIdDone = false
 
     /** TrafficState$NoMeal 构造器缓存（反射只解析一次）。 */
     @Volatile
@@ -220,8 +251,41 @@ object ShadeWeatherFeature {
                 description = "通知中心天气（仅天气行点击：跳转天气 App / 无响应 / 保持原生）",
             ),
         )
+        // 预热：立刻发起一次后台查询，SystemUI 启动即备战缓存（此时 ActivityThread 可能还没就绪，
+        // 由 currentOrRefresh 内部的 retry 链路兜住）。
+        ensureNoMealPromptId()
+        currentOrRefresh()
         session.attemptMount(pending, module, loader) { task -> mountOne(session, task, module, loader) }
     }
+
+    /**
+     * 解析 NoMeal 提示文案的资源 ID：优先按资源名查（跨 ROM 版本稳定），
+     * 查不到才回退基线常量；整个流程只成功跑一次。
+     */
+    private fun ensureNoMealPromptId() {
+        if (noMealIdDone) return
+        val res = runCatching { currentAppContext()?.resources }.getOrNull() ?: return
+        noMealIdDone = true
+        for (name in NO_MEAL_PROMPT_NAMES) {
+            val id = res.getIdentifier(name, "string", "com.android.systemui")
+            if (id == 0) {
+                XLog.diag(Log.WARN, MountEngine.TAG, "$JUDGE_PREFIX 资源名 $name getIdentifier 返回 0")
+            } else if (resolvable(res, id)) {
+                noMealPromptId = id
+                XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX NoMeal 提示资源命中: $name -> 0x${Integer.toHexString(id)}")
+                return
+            }
+        }
+        if (resolvable(res, NO_MEAL_PROMPT_BASELINE)) {
+            noMealPromptId = NO_MEAL_PROMPT_BASELINE
+            XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX NoMeal 提示资源兜底基线常量")
+        } else {
+            XLog.log(Log.WARN, MountEngine.TAG, "$JUDGE_PREFIX NoMeal 提示资源解析失败（资源名与基线常量均不可读），仅天气行不显示")
+        }
+    }
+
+    private fun resolvable(res: Resources, id: Int): Boolean =
+        runCatching { res.getString(id) }.isSuccess
 
     private fun mountOne(
         session: MountSession,
@@ -240,8 +304,9 @@ object ShadeWeatherFeature {
                 val state = chain.proceed() as? Any
                 if (state != null && state.javaClass.name.endsWith(HIDDEN_CLASS_SUFFIX)) {
                     // 流量显示关闭：该行本应完全不渲染。替换为单行文本态，文案由 stringResource hook 填入天气。
+                    ensureNoMealPromptId()
                     val weather = formatWeather(currentOrRefresh())
-                    val stub = if (weather.isEmpty()) null else newNoMeal(loader)
+                    val stub = if (weather.isNotEmpty() && noMealPromptId != 0) newNoMeal(loader) else null
                     if (stub != null) {
                         weatherOnlyRow = true
                         stub
@@ -255,13 +320,11 @@ object ShadeWeatherFeature {
                 }
             }
             ID_STRING_RES -> {
-                val result = chain.proceed() as? String
-                val id = chain.args?.getOrNull(0) as? Int
-                if (weatherOnlyRow && id == NO_MEAL_PROMPT) {
-                    val weather = formatWeather(cache)
-                    if (weather.isNotEmpty()) weather else result
+                val id = chain.args?.firstOrNull { it is Int } as? Int
+                if (weatherOnlyRow && id != null && id == noMealPromptId) {
+                    formatWeather(cache)
                 } else {
-                    result
+                    chain.proceed() as? String
                 }
             }
             ID_TRAFFIC_CLICK -> {
@@ -298,7 +361,7 @@ object ShadeWeatherFeature {
                 it.isAccessible = true
                 noMealCtor = it
             }
-        ctor.newInstance(NO_MEAL_PROMPT)
+        ctor.newInstance(noMealPromptId)
     }.getOrNull()
 
     /**
@@ -433,18 +496,34 @@ object ShadeWeatherFeature {
             querying = true
             executor.execute {
                 try {
-                    val ctx = currentAppContext() ?: return@execute
+                    val ctx = currentAppContext()
+                    if (ctx == null) {
+                        // SystemUI 进程刚起来时 Application 还没就绪：排到主线程 2s 后重试（最多 15 次）
+                        if (prewarmRetries < 15) {
+                            prewarmRetries++
+                            Handler(Looper.getMainLooper()).postDelayed(
+                                { currentOrRefresh() },
+                                MountEngine.RETRY_FINAL_DELAY_MS,
+                            )
+                        }
+                        return@execute
+                    }
                     ensureWeatherReceiver(ctx)
                     // 息屏不查询，省电（与 HonorDuo 策略一致）
                     val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    if (pm?.isInteractive == false) return@execute
+                    if (pm != null && !pm.isInteractive) {
+                        return@execute
+                    }
                     val queried = queryWeather(ctx)
                     if (queried != null) {
                         cache = queried
                         fetchedAt = System.currentTimeMillis()
                         XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX 天气刷新: ${queried.condition} ${queried.tempC}℃")
+                    } else {
+                        XLog.diag(Log.WARN, MountEngine.TAG, "$JUDGE_PREFIX 天气查询无数据（provider 响应缺失或字段不全）")
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    XLog.diag(Log.WARN, MountEngine.TAG, "$JUDGE_PREFIX 天气查询异常: $t")
                 } finally {
                     querying = false
                 }
@@ -457,6 +536,7 @@ object ShadeWeatherFeature {
      * 注册天气变化广播，与锁屏天气插件（EventCenter）完全一致：
      * WEATHER_CHANGE 仅在 status==1 时生效；地区增删改与温度格式变化同样重查。
      * 收到广播即把缓存置为过期，由下一次读取在后台重查。
+     * · SCREEN_ON / USER_PRESENT：息屏期间不查询，亮屏立即失效缓存补查一次。
      */
     private fun ensureWeatherReceiver(ctx: Context) {
         if (receiverRegistered) return
@@ -469,13 +549,15 @@ object ShadeWeatherFeature {
                 addAction(ACTION_CITYINFO_ADD)
                 addAction(ACTION_CITYINFO_DELETE)
                 addAction(ACTION_WIDGET_CHANGE)
+                addAction(ACTION_SCREEN_ON)
+                addAction(ACTION_USER_PRESENT)
             }
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     val action = intent?.action ?: return
                     if (action == ACTION_WEATHER_CHANGE && intent.getIntExtra(EXTRA_STATUS, 0) != 1) return
                     fetchedAt = 0L
-                    XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX 收到天气变化广播: $action，缓存已失效")
+                    XLog.diag(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX 触发刷新: $action，缓存已失效")
                     currentOrRefresh()
                 }
             }

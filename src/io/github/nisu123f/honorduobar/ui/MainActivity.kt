@@ -965,7 +965,7 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         })
         texts.addView(TextView(this).apply {
-            text = "可直接在 18–26 dp 之间调节，固定尺寸，横屏与锁屏不放大。"
+            text = "可直接在 13–26 dp 之间调节，固定尺寸，横屏与锁屏不放大。"
             setTextColor(colorSub)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(3), dp(12), 0)
@@ -1460,7 +1460,7 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        const val SIZE_MIN = 18
+        const val SIZE_MIN = 13
         const val SIZE_MAX = 26
 
         /** 胶囊样式（与 FeatureCatalog.resolveTrioStyle 的 0/1 对应）。 */

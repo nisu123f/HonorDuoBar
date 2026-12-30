@@ -85,14 +85,15 @@ object FeatureStore {
         }.getOrDefault(FeatureCatalog.defaultTrioSize())
 
     fun setTrioSize(value: Int): Boolean {
-        prefs?.edit()?.putInt(FeatureCatalog.KEY_SYSTEMUI_TRIO_SIZE, value)?.apply()
+        val normalized = FeatureCatalog.resolveTrioSize(value)
+        prefs?.edit()?.putInt(FeatureCatalog.KEY_SYSTEMUI_TRIO_SIZE, normalized)?.apply()
         val service = FrameworkState.current() ?: run {
             XLog.log(Log.WARN, TAG, "LSPosed 未连接，尺寸只写入本地")
             return false
         }
         return runCatching {
             val editor = service.getRemotePreferences(FeatureCatalog.REMOTE_GROUP).edit()
-            editor.putInt(FeatureCatalog.KEY_SYSTEMUI_TRIO_SIZE, value)
+            editor.putInt(FeatureCatalog.KEY_SYSTEMUI_TRIO_SIZE, normalized)
             editor.apply()
             true
         }.getOrElse { t ->

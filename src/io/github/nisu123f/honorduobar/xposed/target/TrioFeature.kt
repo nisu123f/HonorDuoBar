@@ -1085,6 +1085,8 @@ object TrioFeature {
             }
         }
         view.tag = TAG_VIEW
+        // 双击三合一图标：切换状态栏常驻显示网速（仅「网速仅下拉显示」开启时生效）
+        view.onDoubleTap = { NetSpeedShadeFeature.toggleForceShow() }
         // WRAP_CONTENT：宽度按设置尺寸占位（左右邻居才会让出位置），高度跟随宿主行高
         // （不把状态栏行顶高）；字号大于行高时字形按设置尺寸画到行外，靠 unclipForTrio 放开裁剪。
         val lp: ViewGroup.LayoutParams = if (systemIcons is LinearLayout) {

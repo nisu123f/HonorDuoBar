@@ -12,7 +12,11 @@ import io.github.nisu123f.honorduobar.xposed.core.MountEngine
 import io.github.nisu123f.honorduobar.xposed.core.XLog
 import io.github.nisu123f.honorduobar.xposed.core.MountSession
 import io.github.nisu123f.honorduobar.xposed.data.RemoteConfig
+import android.os.SystemClock
+import android.view.ViewConfiguration
 import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * 状态栏时钟三态：不修改 / 隐藏 / 显秒。
@@ -58,6 +62,10 @@ object ClockFeature {
 
     /** Clock 类实例的弱引用集合（用于 OnPreDrawListener 每帧重申）。 */
     private val tracked = java.util.concurrent.ConcurrentHashMap<Int, WeakReference<View>>()
+
+    /** 已挂过双击监听器的时钟实例（弱引用集合，防重复挂）。 */
+    private val doubleTapBound: MutableSet<View> =
+        Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
     fun install(module: XposedModule, param: XposedModuleInterface.PackageLoadedParam) {
         mode = readMode()
@@ -134,8 +142,14 @@ object ClockFeature {
                         v.visibility = View.GONE
                         track(v, module)
                     }
-                    MODE_SECONDS -> applySeconds(v, module, true)
-                    else -> applySeconds(v, module, false)
+                    MODE_SECONDS -> {
+                        applySeconds(v, module, true)
+                        installDoubleTap(v, module)
+                    }
+                    else -> {
+                        applySeconds(v, module, false)
+                        installDoubleTap(v, module)
+                    }
                 }
                 null
             }
@@ -185,6 +199,39 @@ object ClockFeature {
             // 方法缺失或反射被拒：仅靠 Settings 链路，最迟下次 SystemUI 重启生效
             XLog.log(Log.WARN, MountEngine.TAG, "$JUDGE_PREFIX 反射调 onTimeDisplayPrecisionChange($target) 失败: ${it.message}")
         }
+    }
+
+    /**
+     * 双击时间显秒：给状态栏时钟挂 OnClickListener，两次点击间隔 ≤ 系统双击判定时长即切换显秒。
+     *
+     * 单次点击不响应（只记录时间戳）；下拉通知栏等滑动会被父容器按触摸阈值拦截为滑动，
+     * 不会误触发点击，原手势不受影响。隐藏模式下时钟已 GONE，不挂。
+     */
+    private fun installDoubleTap(clock: View, module: XposedModule) {
+        if (!doubleTapBound.add(clock)) return
+        var lastClickAt = 0L
+        clock.setOnClickListener {
+            val now = SystemClock.uptimeMillis()
+            if (lastClickAt != 0L && now - lastClickAt <= ViewConfiguration.getDoubleTapTimeout()) {
+                lastClickAt = 0L
+                toggleSeconds(clock, module)
+            } else {
+                lastClickAt = now
+            }
+        }
+    }
+
+    /** 切换显秒：当前 clock_seconds 为 0 → 开，否则 → 关（写设置 + 反射直调精度切换）。 */
+    private fun toggleSeconds(clock: View, module: XposedModule) {
+        val resolver = clock.context.contentResolver
+        val current = runCatching { Settings.Secure.getInt(resolver, "clock_seconds", 0) }.getOrDefault(0)
+        val enable = current == 0
+        applySeconds(clock, module, enable)
+        XLog.log(
+            Log.INFO,
+            MountEngine.TAG,
+            "$JUDGE_PREFIX 双击时间切换显秒: ${if (enable) "开" else "关"}",
+        )
     }
 
     /** 把 clock View 加入跟踪池，并挂 OnPreDrawListener 每帧重申 GONE。 */
