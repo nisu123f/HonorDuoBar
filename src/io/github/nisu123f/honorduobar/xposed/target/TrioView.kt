@@ -64,6 +64,12 @@ internal class TrioView(
      */
     var onDoubleTap: (() -> Unit)? = null
 
+    /**
+     * 长按回调（三合一图标长按）：与双击二选一，由 TrioFeature 按「状态栏快捷手势」开关注入。
+     * 为 null 时不挂长按监听（行为与原版一致）。
+     */
+    var onLongPress: (() -> Unit)? = null
+
     /** 双击手势检测（单手点击：单击不响应，双击才触发 onDoubleTap）。 */
     private val doubleTapDetector: GestureDetector by lazy {
         GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -344,6 +350,15 @@ internal class TrioView(
         if (cb == null) return super.onTouchEvent(event)
         if (doubleTapDetector.onTouchEvent(event)) return true
         return super.onTouchEvent(event)
+    }
+
+    /** 长按监听只挂一次：注入后置 isLongClickable，避免每次注入重复绑定。 */
+    fun bindLongPress() {
+        if (!isLongClickable) isLongClickable = true
+        setOnLongClickListener {
+            onLongPress?.invoke()
+            onLongPress != null
+        }
     }
 
     override fun performClick(): Boolean {

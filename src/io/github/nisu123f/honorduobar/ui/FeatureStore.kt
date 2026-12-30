@@ -70,6 +70,7 @@ object FeatureStore {
             editor.putInt(FeatureCatalog.KEY_SYSTEMUI_TRIO_BT_BATTERY, btBatteryMode())
             editor.putString(FeatureCatalog.KEY_SYSTEMUI_SHADE_WEATHER_TEMPLATE, weatherTemplate())
             editor.putInt(FeatureCatalog.KEY_SYSTEMUI_SHADE_WEATHER_CLICK, weatherClick())
+            editor.putInt(FeatureCatalog.KEY_SYSTEMUI_STATUSBAR_GESTURE, statusbarGesture())
             editor.apply()
             true
         }.getOrElse { t ->
@@ -283,6 +284,34 @@ object FeatureStore {
             true
         }.getOrElse { t ->
             XLog.log(Log.WARN, TAG, "远端天气行点击行为写入失败", t)
+            false
+        }
+    }
+
+    /** 状态栏快捷手势：0=关闭，1=双击，2=长按。 */
+    fun statusbarGesture(): Int {
+        val p = prefs ?: return FeatureCatalog.defaultStatusbarGesture()
+        return FeatureCatalog.resolveStatusbarGesture(
+            runCatching {
+                p.getInt(FeatureCatalog.KEY_SYSTEMUI_STATUSBAR_GESTURE, FeatureCatalog.defaultStatusbarGesture())
+            }.getOrDefault(FeatureCatalog.defaultStatusbarGesture()),
+        )
+    }
+
+    fun setStatusbarGesture(value: Int): Boolean {
+        val normalized = FeatureCatalog.resolveStatusbarGesture(value)
+        prefs?.edit()?.putInt(FeatureCatalog.KEY_SYSTEMUI_STATUSBAR_GESTURE, normalized)?.apply()
+        val service = FrameworkState.current() ?: run {
+            XLog.log(Log.WARN, TAG, "LSPosed 未连接，状态栏手势只写入本地")
+            return false
+        }
+        return runCatching {
+            val editor = service.getRemotePreferences(FeatureCatalog.REMOTE_GROUP).edit()
+            editor.putInt(FeatureCatalog.KEY_SYSTEMUI_STATUSBAR_GESTURE, normalized)
+            editor.apply()
+            true
+        }.getOrElse { t ->
+            XLog.log(Log.WARN, TAG, "远端状态栏手势写入失败", t)
             false
         }
     }

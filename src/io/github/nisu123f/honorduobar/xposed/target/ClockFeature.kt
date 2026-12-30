@@ -12,7 +12,6 @@ import io.github.nisu123f.honorduobar.xposed.core.MountEngine
 import io.github.nisu123f.honorduobar.xposed.core.XLog
 import io.github.nisu123f.honorduobar.xposed.core.MountSession
 import io.github.nisu123f.honorduobar.xposed.data.RemoteConfig
-import android.os.SystemClock
 import android.view.ViewConfiguration
 import java.lang.ref.WeakReference
 import java.util.Collections
@@ -60,15 +59,24 @@ object ClockFeature {
     @Volatile
     private var mode: Int = MODE_UNTOUCHED
 
+    /** 状态栏快捷手势：0=关闭，1=双击，2=长按（对应 systemui.statusbar_gesture）。 */
+    private const val GESTURE_OFF = 0
+    private const val GESTURE_DOUBLE_TAP = 1
+    private const val GESTURE_LONG_PRESS = 2
+
+    @Volatile
+    private var gesture: Int = GESTURE_DOUBLE_TAP
+
     /** Clock 类实例的弱引用集合（用于 OnPreDrawListener 每帧重申）。 */
     private val tracked = java.util.concurrent.ConcurrentHashMap<Int, WeakReference<View>>()
 
-    /** 已挂过双击监听器的时钟实例（弱引用集合，防重复挂）。 */
-    private val doubleTapBound: MutableSet<View> =
+    /** 已挂过手势监听器的时钟实例（弱引用集合，防重复挂）。 */
+    private val gestureBound: MutableSet<View> =
         Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
     fun install(module: XposedModule, param: XposedModuleInterface.PackageLoadedParam) {
         mode = readMode()
+        gesture = readGesture()
         val loader = param.defaultClassLoader
         val session = MountEngine.open(
             "SystemUiHook·Clock",
@@ -76,7 +84,11 @@ object ClockFeature {
             param.applicationInfo?.sourceDir,
             FeatureCatalog.baselineVersionOf(HOST_PACKAGE),
         )
-        XLog.log(Log.INFO, MountEngine.TAG, "$JUDGE_PREFIX 时钟模式=$mode（0=不修改 1=隐藏 2=显秒）")
+        XLog.log(
+            Log.INFO,
+            MountEngine.TAG,
+            "$JUDGE_PREFIX 时钟模式=$mode（0=不修改 1=隐藏 2=显秒） 快捷手势=$gesture（0=关闭 1=双击 2=长按）",
+        )
 
         // onAttachedToWindow 三种模式都要挂：不修改→还原残留显秒；隐藏→GONE；显秒→写设置
         val pending = ArrayList<MountEngine.SimpleTask>()
@@ -112,6 +124,12 @@ object ClockFeature {
         session.attemptMount(pending, module, loader) { task -> mountOne(session, task, module, loader) }
     }
 
+    /** 读状态栏快捷手势（0=关闭，1=双击，2=长按）。 */
+    private fun readGesture(): Int {
+        val raw = RemoteConfig.int(FeatureCatalog.KEY_SYSTEMUI_STATUSBAR_GESTURE, FeatureCatalog.defaultStatusbarGesture())
+        return FeatureCatalog.resolveStatusbarGesture(raw)
+    }
+
     /** 读时钟模式（0=不修改，1=隐藏，2=显秒）。 */
     private fun readMode(): Int {
         val raw = RemoteConfig.int(FeatureCatalog.KEY_SYSTEMUI_CLOCK_MODE, Int.MIN_VALUE)
@@ -144,11 +162,11 @@ object ClockFeature {
                     }
                     MODE_SECONDS -> {
                         applySeconds(v, module, true)
-                        installDoubleTap(v, module)
+                        installGesture(v, module)
                     }
                     else -> {
                         applySeconds(v, module, false)
-                        installDoubleTap(v, module)
+                        installGesture(v, module)
                     }
                 }
                 null
@@ -202,21 +220,36 @@ object ClockFeature {
     }
 
     /**
-     * 双击时间显秒：给状态栏时钟挂 OnClickListener，两次点击间隔 ≤ 系统双击判定时长即切换显秒。
+     * 状态栏时间快捷手势（开关三态：关闭 / 双击 / 长按）：
+     * - 双击：挂 OnClickListener，两次点击间隔 ≤ 系统双击判定时长即切换显秒；
+     * - 长按：挂 OnLongClickListener，长按即切换显秒；
+     * - 关闭：不挂任何监听（零干预，原手势完全保留）。
      *
-     * 单次点击不响应（只记录时间戳）；下拉通知栏等滑动会被父容器按触摸阈值拦截为滑动，
-     * 不会误触发点击，原手势不受影响。隐藏模式下时钟已 GONE，不挂。
+     * 双击模式下单击只记录时间戳不响应；下拉通知栏等滑动会被父容器按触摸阈值拦截为滑动，
+     * 不会误触发点击。隐藏模式下时钟已 GONE，不挂。同一实例只挂一次（防重复）。
      */
-    private fun installDoubleTap(clock: View, module: XposedModule) {
-        if (!doubleTapBound.add(clock)) return
-        var lastClickAt = 0L
-        clock.setOnClickListener {
-            val now = SystemClock.uptimeMillis()
-            if (lastClickAt != 0L && now - lastClickAt <= ViewConfiguration.getDoubleTapTimeout()) {
-                lastClickAt = 0L
-                toggleSeconds(clock, module)
-            } else {
-                lastClickAt = now
+    private fun installGesture(clock: View, module: XposedModule) {
+        if (!gestureBound.add(clock)) return
+        when (gesture) {
+            GESTURE_OFF -> Unit
+            GESTURE_LONG_PRESS -> {
+                clock.isLongClickable = true
+                clock.setOnLongClickListener {
+                    toggleSeconds(clock, module)
+                    true
+                }
+            }
+            else -> {
+                var lastClickAt = 0L
+                clock.setOnClickListener {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (lastClickAt != 0L && now - lastClickAt <= ViewConfiguration.getDoubleTapTimeout()) {
+                        lastClickAt = 0L
+                        toggleSeconds(clock, module)
+                    } else {
+                        lastClickAt = now
+                    }
+                }
             }
         }
     }
@@ -230,7 +263,7 @@ object ClockFeature {
         XLog.log(
             Log.INFO,
             MountEngine.TAG,
-            "$JUDGE_PREFIX 双击时间切换显秒: ${if (enable) "开" else "关"}",
+            "$JUDGE_PREFIX 时间手势切换显秒: ${if (enable) "开" else "关"}",
         )
     }
 

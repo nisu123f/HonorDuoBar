@@ -62,6 +62,9 @@ object FeatureCatalog {
     /** 状态栏时钟模式（int）：0=不修改，1=隐藏，2=显秒。 */
     const val KEY_SYSTEMUI_CLOCK_MODE = "systemui.clock_mode"
 
+    /** 状态栏快捷手势（int 三态）：0=关闭，1=双击，2=长按；作用于「状态栏时间显秒」与「三合一图标显示网速」。 */
+    const val KEY_SYSTEMUI_STATUSBAR_GESTURE = "systemui.statusbar_gesture"
+
     /** 隐藏控制中心关机按钮（右上角电源图标）。 */
     const val KEY_SYSTEMUI_HIDE_CC_POWER = "systemui.hide_cc_power"
 
@@ -243,6 +246,12 @@ object FeatureCatalog {
 
     /** 时钟模式默认值：不修改。 */
     fun defaultClockMode(): Int = 0
+
+    /** 状态栏快捷手势默认值：双击。 */
+    fun defaultStatusbarGesture(): Int = 1
+
+    /** 状态栏快捷手势归一：0=关闭，1=双击，2=长按。 */
+    fun resolveStatusbarGesture(raw: Int): Int = raw.coerceIn(0, 2)
 
     /** 蓝牙耳机电量默认值：关闭。 */
     fun defaultBtBatteryMode(): Int = 0

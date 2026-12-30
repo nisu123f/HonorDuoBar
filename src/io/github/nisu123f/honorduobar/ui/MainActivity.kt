@@ -45,6 +45,8 @@ class MainActivity : Activity() {
     private lateinit var sizeValue: TextView
     private lateinit var sizeRow: LinearLayout
     private lateinit var clockValue: TextView
+    private lateinit var gestureRow: LinearLayout
+    private lateinit var gestureValue: TextView
     private lateinit var btStyleValue: TextView
     private lateinit var weatherTemplateRow: LinearLayout
     private lateinit var weatherTemplateValue: TextView
@@ -79,7 +81,7 @@ class MainActivity : Activity() {
         root.addView(buildCard(featureRows {
             it.key !in notifCenterKeys && it.key !in controlCenterKeys &&
                 it.key !in capsuleKeys && it.key !in advancedKeys
-        } + buildClockRow() + buildStyleRow() + buildCapsuleSettingsRow() + buildSizeRow() + buildBtStyleRow()))
+        } + buildClockRow() + buildGestureRow() + buildStyleRow() + buildCapsuleSettingsRow() + buildSizeRow() + buildBtStyleRow()))
         root.addView(sectionTitle("灵动胶囊"))
         root.addView(buildCard(featureRows { it.key in capsuleKeys }))
         root.addView(sectionTitle("通知中心"))
@@ -302,6 +304,66 @@ class MainActivity : Activity() {
             .setSingleChoiceItems(labels, current) { dialog, which ->
                 val pushed = FeatureStore.setClockMode(which)
                 updateClockText()
+                if (!pushed) toast("已保存到本地，但 LSPosed 未连接，本次改动不会下发")
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 状态栏快捷手势：0=关闭，1=双击，2=长按（作用于时间显秒与三合一图标显示网速）。 */
+    private fun gestureLabel(mode: Int): String = when (mode) {
+        1 -> "双击"
+        2 -> "长按"
+        else -> "关闭"
+    }
+
+    private fun updateGestureText() {
+        gestureValue.text = "${gestureLabel(FeatureStore.statusbarGesture())} ›"
+    }
+
+    private fun buildGestureRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { showGestureDialog() }
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = "状态栏快捷手势"
+            setTextColor(colorText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        })
+        texts.addView(TextView(this).apply {
+            text = "双击或长按状态栏时间切换显秒、三合一图标切换网速常驻显示。若双击导致下拉失效，可关闭或改为长按。改动需重启系统界面生效。"
+            setTextColor(colorSub)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(3), dp(12), 0)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        })
+        row.addView(texts)
+        gestureValue = TextView(this).apply {
+            setTextColor(colorAccent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        row.addView(gestureValue)
+        gestureRow = row
+        updateGestureText()
+        return row
+    }
+
+    private fun showGestureDialog() {
+        val labels = arrayOf("关闭", "双击", "长按")
+        val current = FeatureStore.statusbarGesture().coerceIn(0, labels.size - 1)
+        AlertDialog.Builder(this)
+            .setTitle("状态栏快捷手势")
+            .setSingleChoiceItems(labels, current) { dialog, which ->
+                val pushed = FeatureStore.setStatusbarGesture(which)
+                updateGestureText()
                 if (!pushed) toast("已保存到本地，但 LSPosed 未连接，本次改动不会下发")
                 dialog.dismiss()
             }
